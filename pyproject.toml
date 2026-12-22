@@ -3,7 +3,7 @@ name = "rowspout"
 version = "0.1.0"
 description = "Stream database results as JSON over ASGI."
 readme = "README.md"
-license = "Apache-2.0"
+license = "MIT"
 license-files = ["LICENSE"]
 authors = [
     { name = "Dan Plischke", email = "49093052+danplischke@users.noreply.github.com" }
