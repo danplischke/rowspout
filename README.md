@@ -34,7 +34,7 @@ app = Starlette(routes=[Route("/readings", readings)])
 For PostgreSQL, pass `postgres_rows(conninfo, query, params)` from
 `rowspout.postgres` instead. It uses a server-side cursor and holds one dedicated
 connection until the stream ends. DuckDB holds one dedicated worker thread per
-stream; closing on disconnect waits for an in-flight DuckDB call to finish.
+stream and interrupts the running query on disconnect.
 Use application-level concurrency limits for long or expensive queries.
 
 ## Streaming contract

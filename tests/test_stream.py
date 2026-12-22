@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -37,6 +38,23 @@ def body(messages: list[Message]) -> bytes:
         for message in messages
         if message["type"] == "http.response.body"
     )
+
+
+async def disconnect_mid_query(response: JSONStreamResponse) -> float:
+    """Disconnect while the query is running and return how long the response took to stop."""
+    disconnected_at = 0.0
+
+    async def receive() -> Message:
+        nonlocal disconnected_at
+        await anyio.sleep(0.5)
+        disconnected_at = time.perf_counter()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        assert message.get("more_body", True), "query finished before the disconnect"
+
+    await response({"type": "http"}, receive, send)
+    return time.perf_counter() - disconnected_at
 
 
 @asynccontextmanager
@@ -137,6 +155,25 @@ async def test_duckdb_batches_and_binds_parameters(count: int) -> None:
     assert messages[-1]["more_body"] is False
     if count:
         assert len(messages) > 3
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param(
+            "SELECT count(*) AS n FROM range(300000) a(i), range(8000) b(j) "
+            "WHERE (i * j) % 7 = 3",
+            id="before-first-row",
+        ),
+        pytest.param(
+            "SELECT i FROM range(4000000000) r(i) WHERE i < 5000 OR i = 3999999999",
+            id="mid-stream",
+        ),
+    ],
+)
+async def test_duckdb_disconnect_interrupts_the_running_query(query: str) -> None:
+    response = JSONStreamResponse(duckdb_rows(":memory:", query))
+    assert await disconnect_mid_query(response) < 1
 
 
 async def test_postgres_server_cursor_batches_and_binds_parameters() -> None:
