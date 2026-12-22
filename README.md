@@ -4,7 +4,7 @@ Stream database results as JSON over ASGI without buffering the full result in t
 
 Rowspout works with Starlette and FastAPI. It starts the response only after the
 first row has been fetched and encoded, then sends a JSON array in chunks. It
-doesn't build SQL, expose a query endpoint, or manage an application-wide pool.
+doesn't build SQL, expose a query endpoint, or manage your connection pool.
 
 ## Try it
 
@@ -31,10 +31,42 @@ async def readings(request):
 app = Starlette(routes=[Route("/readings", readings)])
 ```
 
-For PostgreSQL, pass `postgres_rows(conninfo, query, params)` from
-`rowspout.postgres` instead. It uses a server-side cursor and holds one dedicated
-connection until the stream ends. DuckDB holds one dedicated worker thread per
-stream and interrupts the running query on disconnect.
+For PostgreSQL, open a [psycopg pool](https://www.psycopg.org/psycopg3/docs/advanced/pool.html)
+(`psycopg-pool`) in your app's lifespan and lend a connection to each stream:
+
+```python
+from contextlib import asynccontextmanager
+
+from psycopg_pool import AsyncConnectionPool
+from starlette.applications import Starlette
+from starlette.routing import Route
+
+from rowspout import JSONStreamResponse
+from rowspout.postgres import postgres_rows
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with AsyncConnectionPool("postgresql://localhost/app") as pool:
+        yield {"pool": pool}
+
+
+async def readings(request):
+    source = postgres_rows(
+        request.state.pool.connection(),
+        "SELECT i AS reading FROM generate_series(1, %s) AS r(i)",
+        [100_000],
+    )
+    return JSONStreamResponse(source)
+
+
+app = Starlette(routes=[Route("/readings", readings)], lifespan=lifespan)
+```
+
+Each stream holds its connection until it ends, so the pool size caps concurrent
+streams; further requests wait for the pool's `timeout`. A disconnect cancels the
+query on the server and returns the connection to the pool. DuckDB holds one
+dedicated worker thread per stream and interrupts the running query on disconnect.
 Use application-level concurrency limits for long or expensive queries.
 
 ## Streaming contract

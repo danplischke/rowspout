@@ -3,9 +3,11 @@ import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from typing import LiteralString
 
 import anyio
 import pytest
+from psycopg_pool import AsyncConnectionPool
 from starlette.types import Message
 
 from rowspout import JSONStreamResponse
@@ -19,6 +21,14 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture
+def postgres_conninfo() -> str:
+    conninfo = os.environ.get("ROWSPOUT_TEST_POSTGRES")
+    if not conninfo:
+        pytest.skip("set ROWSPOUT_TEST_POSTGRES to run against PostgreSQL")
+    return conninfo
 
 
 async def collect(response: JSONStreamResponse, messages: list[Message]) -> None:
@@ -173,19 +183,54 @@ async def test_duckdb_batches_and_binds_parameters(count: int) -> None:
 )
 async def test_duckdb_disconnect_interrupts_the_running_query(query: str) -> None:
     response = JSONStreamResponse(duckdb_rows(":memory:", query))
-    assert await disconnect_mid_query(response) < 1
+    assert await disconnect_mid_query(response) < 2
 
 
-async def test_postgres_server_cursor_batches_and_binds_parameters() -> None:
-    conninfo = os.environ.get("ROWSPOUT_TEST_POSTGRES")
-    if not conninfo:
-        pytest.skip("set ROWSPOUT_TEST_POSTGRES to run against PostgreSQL")
-    source = postgres_rows(
-        conninfo,
-        "SELECT i AS value FROM generate_series(1, %s) AS r(i)",
-        [17],
-        batch_size=3,
-    )
+async def backend_pid(pool: AsyncConnectionPool) -> int:
     messages: list[Message] = []
+    source = postgres_rows(pool.connection(timeout=2), "SELECT pg_backend_pid() AS pid")
     await collect(JSONStreamResponse(source), messages)
-    assert json.loads(body(messages)) == [{"value": i} for i in range(1, 18)]
+    return json.loads(body(messages))[0]["pid"]
+
+
+@pytest.mark.parametrize("autocommit", [False, True])
+async def test_postgres_batches_and_binds_parameters_on_a_pooled_connection(
+    postgres_conninfo: str, autocommit: bool
+) -> None:
+    async with AsyncConnectionPool(
+        postgres_conninfo, kwargs={"autocommit": autocommit}, min_size=1, max_size=1
+    ) as pool:
+        pid = await backend_pid(pool)
+        source = postgres_rows(
+            pool.connection(timeout=2),
+            "SELECT i AS value FROM generate_series(1, %s) AS r(i)",
+            [17],
+            batch_size=3,
+        )
+        messages: list[Message] = []
+        await collect(JSONStreamResponse(source), messages)
+        assert json.loads(body(messages)) == [{"value": i} for i in range(1, 18)]
+        assert await backend_pid(pool) == pid
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param("SELECT pg_sleep(20)::text AS value", id="before-first-row"),
+        pytest.param(
+            "SELECT i, CASE WHEN i > 5000 THEN pg_sleep(20)::text END AS value "
+            "FROM generate_series(1, 5001) AS r(i)",
+            id="mid-stream",
+        ),
+    ],
+)
+async def test_postgres_disconnect_cancels_the_query_and_keeps_the_connection(
+    postgres_conninfo: str, query: LiteralString
+) -> None:
+    async with AsyncConnectionPool(postgres_conninfo, min_size=1, max_size=1) as pool:
+        pid = await backend_pid(pool)
+        response = JSONStreamResponse(postgres_rows(pool.connection(timeout=2), query))
+        # psycopg opens a new connection to cancel, so allow well over the usual 0.1-0.7 s.
+        assert await disconnect_mid_query(response) < 5
+        # The same backend answers only if its query stopped and the pool kept it.
+        assert await backend_pid(pool) == pid

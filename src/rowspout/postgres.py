@@ -1,5 +1,7 @@
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Any, TypeVar
 
 import anyio
 from psycopg import AsyncConnection
@@ -8,23 +10,55 @@ from psycopg.rows import dict_row
 
 from rowspout.response import Row
 
+T = TypeVar("T")
+
+
+async def _run(operation: Coroutine[Any, Any, T]) -> T:
+    """Await a psycopg call; on cancellation, wait for psycopg to cancel the query."""
+    # anyio cancels every await in this task, which would cut psycopg's cancel request short.
+    task = asyncio.create_task(operation)
+    try:
+        await asyncio.wait([task])
+    except asyncio.CancelledError:
+        task.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+    return task.result()
+
+
+@asynccontextmanager
+async def _shield_exit(context: AbstractAsyncContextManager[T]) -> AsyncGenerator[T]:
+    with anyio.CancelScope() as scope:
+        async with context as value:
+            try:
+                yield value
+            finally:
+                scope.shield = True
+
 
 @asynccontextmanager
 async def postgres_rows(
-    conninfo: str,
+    connection: AbstractAsyncContextManager[AsyncConnection[Any]],
     query: Query,
     params: Params | None = None,
     *,
     batch_size: int = 256,
 ) -> AsyncGenerator[AsyncIterator[Row]]:
-    """Fetch batches through a PostgreSQL server-side cursor on a dedicated connection."""
+    """Fetch batches through a server-side cursor, holding the connection until the stream ends.
+
+    Pass `pool.connection()` to borrow from a psycopg pool. Cancellation cancels the
+    running query and rolls back, so the connection goes back to the pool usable.
+    """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
 
-    connection = await AsyncConnection.connect(conninfo)
-    try:
-        cursor = connection.cursor(name="rowspout", row_factory=dict_row)
-        await cursor.execute(query, params)
+    async with (
+        _shield_exit(connection) as conn,
+        _shield_exit(conn.transaction()),
+        _shield_exit(conn.cursor(name="rowspout", row_factory=dict_row)) as cursor,
+    ):
+        await _run(cursor.execute(query, params))
         if cursor.description is None:
             raise ValueError("query must return rows")
         names = [column.name for column in cursor.description]
@@ -32,11 +66,8 @@ async def postgres_rows(
             raise ValueError("query must return unique column names")
 
         async def rows() -> AsyncIterator[Row]:
-            while batch := await cursor.fetchmany(batch_size):
+            while batch := await _run(cursor.fetchmany(batch_size)):
                 for row in batch:
                     yield row
 
         yield rows()
-    finally:
-        with anyio.CancelScope(shield=True):
-            await connection.close()
