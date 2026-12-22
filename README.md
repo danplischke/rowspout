@@ -65,7 +65,8 @@ app = Starlette(routes=[Route("/readings", readings)], lifespan=lifespan)
 
 Each stream holds its connection until it ends, so the pool size caps concurrent
 streams; further requests wait for the pool's `timeout`. A disconnect cancels the
-query on the server and returns the connection to the pool. DuckDB holds one
+query on the server and returns the connection to the pool. If PostgreSQL stops
+responding, each cleanup step gives up after 10 seconds. DuckDB holds one
 dedicated worker thread per stream and interrupts the running query on disconnect.
 Use application-level concurrency limits for long or expensive queries.
 

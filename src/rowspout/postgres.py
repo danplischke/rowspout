@@ -12,6 +12,8 @@ from rowspout.response import Row
 
 T = TypeVar("T")
 
+_CLEANUP_TIMEOUT = 10
+
 
 async def _run(operation: Coroutine[Any, Any, T]) -> T:
     """Await a psycopg call; on cancellation, wait for psycopg to cancel the query."""
@@ -21,7 +23,7 @@ async def _run(operation: Coroutine[Any, Any, T]) -> T:
         await asyncio.wait([task])
     except asyncio.CancelledError:
         task.cancel()
-        with anyio.CancelScope(shield=True):
+        with anyio.move_on_after(_CLEANUP_TIMEOUT, shield=True):
             await asyncio.gather(task, return_exceptions=True)
         raise
     return task.result()
@@ -35,6 +37,9 @@ async def _shield_exit(context: AbstractAsyncContextManager[T]) -> AsyncGenerato
                 yield value
             finally:
                 scope.shield = True
+                scope.deadline = anyio.current_time() + _CLEANUP_TIMEOUT
+    if scope.cancelled_caught:
+        raise TimeoutError("PostgreSQL did not respond while closing the stream")
 
 
 @asynccontextmanager

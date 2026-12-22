@@ -2,13 +2,14 @@ import json
 import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
-from typing import LiteralString
+from typing import Any, LiteralString
 
 import anyio
 import pytest
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from starlette.types import Message
 
@@ -253,7 +254,9 @@ async def test_duckdb_disconnect_interrupts_the_running_query(query: str) -> Non
 
 async def backend_pid(pool: AsyncConnectionPool) -> int:
     messages: list[Message] = []
-    source = postgres_rows(pool.connection(timeout=2), "SELECT pg_backend_pid() AS pid")
+    source = postgres_rows(
+        pool.connection(timeout=10), "SELECT pg_backend_pid() AS pid"
+    )
     await collect(JSONStreamResponse(source), messages)
     return json.loads(body(messages))[0]["pid"]
 
@@ -267,7 +270,7 @@ async def test_postgres_batches_and_binds_parameters_on_a_pooled_connection(
     ) as pool:
         pid = await backend_pid(pool)
         source = postgres_rows(
-            pool.connection(timeout=2),
+            pool.connection(timeout=10),
             "SELECT i AS value FROM generate_series(1, %s) AS r(i)",
             [17],
             batch_size=3,
@@ -294,8 +297,29 @@ async def test_postgres_disconnect_cancels_the_query_and_keeps_the_connection(
 ) -> None:
     async with AsyncConnectionPool(postgres_conninfo, min_size=1, max_size=1) as pool:
         pid = await backend_pid(pool)
-        response = JSONStreamResponse(postgres_rows(pool.connection(timeout=2), query))
+        response = JSONStreamResponse(postgres_rows(pool.connection(timeout=10), query))
         # psycopg opens a new connection to cancel, so allow well over the usual 0.1-0.7 s.
         assert await disconnect_mid_query(response) < 5
         # The same backend answers only if its query stopped and the pool kept it.
         assert await backend_pid(pool) == pid
+
+
+async def test_postgres_cleanup_gives_up_when_the_server_stops_responding(
+    postgres_conninfo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("rowspout.postgres._CLEANUP_TIMEOUT", 0.2)
+
+    @asynccontextmanager
+    async def stuck_on_release(
+        connection: AbstractAsyncContextManager[AsyncConnection[Any]],
+    ) -> AsyncGenerator[AsyncConnection[Any]]:
+        async with connection as conn:
+            try:
+                yield conn
+            finally:
+                await anyio.sleep_forever()
+
+    connection = stuck_on_release(await AsyncConnection.connect(postgres_conninfo))
+    response = JSONStreamResponse(postgres_rows(connection, "SELECT 1 AS value"))
+    with anyio.fail_after(5), pytest.raises(TimeoutError, match="PostgreSQL"):
+        await collect(response, [])
