@@ -1,0 +1,47 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        python: ['3.11', '3.14']
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: local-test
+        ports:
+          - 5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 — https://github.com/actions/checkout/releases/tag/v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 — https://github.com/astral-sh/setup-uv/releases/tag/v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - run: uv run --locked --all-extras ruff check
+      - run: uv run --locked --all-extras ruff format --check
+      - run: uv run --locked --all-extras ty check
+      - run: uv run --locked --all-extras pytest
+        env:
+          ROWSPOUT_TEST_POSTGRES: postgres://postgres:local-test@localhost:${{ job.services.postgres.ports[5432] }}/postgres
+      - run: uv build
