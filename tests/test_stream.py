@@ -3,6 +3,8 @@ import os
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from decimal import Decimal
 from typing import LiteralString
 
 import anyio
@@ -180,12 +182,40 @@ async def test_default_encoding_of_common_database_types() -> None:
     ]
 
 
-async def test_default_encoding_rejects_types_without_an_obvious_json_form() -> None:
+@asynccontextmanager
+async def one_row(row: Row) -> AsyncGenerator[AsyncIterator[Row]]:
+    async def rows() -> AsyncIterator[Row]:
+        yield row
+
+    yield rows()
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (b"x", TypeError),
+        (timedelta(seconds=1), TypeError),
+        (float("nan"), ValueError),
+        (Decimal("NaN"), ValueError),
+        (Decimal("-Infinity"), ValueError),
+    ],
+)
+async def test_default_encoding_rejects_values_without_an_obvious_json_form(
+    value: object, error: type[Exception]
+) -> None:
     messages: list[Message] = []
-    source = duckdb_rows(":memory:", "SELECT 'x'::BLOB AS value")
-    with pytest.raises(TypeError, match="bytes"):
-        await collect(JSONStreamResponse(source), messages)
+    with pytest.raises(error):
+        await collect(JSONStreamResponse(one_row({"value": value})), messages)
     assert messages == []
+
+
+async def test_default_encoding_writes_decimals_without_an_exponent() -> None:
+    messages: list[Message] = []
+    row = {"zero": Decimal("0E-10"), "small": Decimal("1E-8")}
+    await collect(JSONStreamResponse(one_row(row)), messages)
+    assert json.loads(body(messages)) == [
+        {"zero": "0.0000000000", "small": "0.00000001"}
+    ]
 
 
 @pytest.mark.parametrize("count", [0, 17])

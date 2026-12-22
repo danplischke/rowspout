@@ -82,7 +82,7 @@ Use application-level concurrency limits for long or expensive queries.
   maximum single-row size.
 - Dates, times, and timestamps are encoded as ISO 8601 strings, and `UUID` and
   `Decimal` as strings, so decimals keep their exact value. Other types, such as
-  bytes and intervals, and non-finite floats raise an error. Pass `dumps=` to
+  bytes and intervals, and non-finite numbers raise an error. Pass `dumps=` to
   encode rows differently.
 - Other sources can supply an async context manager yielding an async iterator
   of row mappings. The context manager must release its resources on cancellation.

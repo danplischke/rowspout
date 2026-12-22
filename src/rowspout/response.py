@@ -17,7 +17,11 @@ def _encode_value(value: object) -> str:
     match value:
         case date() | time():
             return value.isoformat()
-        case Decimal() | UUID():
+        case Decimal():
+            if not value.is_finite():
+                raise ValueError(f"{value} has no JSON representation")
+            return format(value, "f")
+        case UUID():
             return str(value)
     raise TypeError(
         f"{type(value).__name__} has no default JSON encoding; pass dumps= to define one"
