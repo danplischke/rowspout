@@ -19,7 +19,12 @@ duckdb = ["duckdb>=1.4,<3"]
 postgres = ["psycopg>=3.2,<4"]
 
 [dependency-groups]
-dev = ["pytest>=8.3,<10", "ruff>=0.17,<0.18", "ty>=1,<2"]
+dev = [
+    "psycopg-pool>=3.2,<4",
+    "pytest>=8.3,<10",
+    "ruff>=0.17,<0.18",
+    "ty>=1,<2",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
