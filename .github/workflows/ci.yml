@@ -44,4 +44,9 @@ jobs:
       - run: uv run --locked --all-extras pytest
         env:
           ROWSPOUT_TEST_POSTGRES: postgres://postgres:local-test@localhost:${{ job.services.postgres.ports[5432] }}/postgres
+      - name: Test the oldest supported dependencies
+        if: matrix.python == '3.11'
+        run: uv run --resolution lowest-direct --all-extras pytest
+        env:
+          ROWSPOUT_TEST_POSTGRES: postgres://postgres:local-test@localhost:${{ job.services.postgres.ports[5432] }}/postgres
       - run: uv build
