@@ -53,13 +53,15 @@ def body(messages: list[Message]) -> bytes:
     )
 
 
-async def disconnect_mid_query(response: JSONStreamResponse) -> float:
+async def disconnect_mid_query(
+    response: JSONStreamResponse, after: float = 0.5
+) -> float:
     """Disconnect while the query is running and return how long the response took to stop."""
     disconnected_at = 0.0
 
     async def receive() -> Message:
         nonlocal disconnected_at
-        await anyio.sleep(0.5)
+        await anyio.sleep(after)
         disconnected_at = time.perf_counter()
         return {"type": "http.disconnect"}
 
@@ -247,9 +249,10 @@ async def test_duckdb_batches_and_binds_parameters(count: int) -> None:
         ),
     ],
 )
-async def test_duckdb_disconnect_interrupts_the_running_query(query: str) -> None:
+@pytest.mark.parametrize("after", [0, 0.5])
+async def test_duckdb_disconnect_interrupts_the_query(query: str, after: float) -> None:
     response = JSONStreamResponse(duckdb_rows(":memory:", query))
-    assert await disconnect_mid_query(response) < 2
+    assert await disconnect_mid_query(response, after) < 2
 
 
 async def backend_pid(pool: AsyncConnectionPool) -> int:
