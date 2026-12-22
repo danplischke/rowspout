@@ -1,7 +1,10 @@
 import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
+from datetime import date, time
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import anyio
 from starlette.responses import Response
@@ -10,9 +13,24 @@ from starlette.types import Receive, Scope, Send
 Row = Mapping[str, Any]
 
 
+def _encode_value(value: object) -> str:
+    match value:
+        case date() | time():
+            return value.isoformat()
+        case Decimal() | UUID():
+            return str(value)
+    raise TypeError(
+        f"{type(value).__name__} has no default JSON encoding; pass dumps= to define one"
+    )
+
+
 def _dump(row: Row) -> str:
     return json.dumps(
-        dict(row), ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        dict(row),
+        default=_encode_value,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
     )
 
 

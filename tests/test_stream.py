@@ -153,6 +153,41 @@ async def test_stream_applies_backpressure_at_every_flush() -> None:
     assert sum(sizes) == len(b'[{"value":0}]') + 9_999 * len(b',{"value":0}')
 
 
+async def test_default_encoding_of_common_database_types() -> None:
+    source = duckdb_rows(
+        ":memory:",
+        """
+        SELECT
+            DATE '2024-01-02' AS date,
+            TIME '03:04:05' AS time,
+            TIMESTAMP '2024-01-02 03:04:05.678' AS timestamp,
+            12345678901234567.89::DECIMAL(19, 2) AS decimal,
+            '5b0c1f6e-0f0e-4b0e-9d5b-0a1b2c3d4e5f'::UUID AS uuid,
+            [DATE '2024-01-02', NULL] AS dates
+        """,
+    )
+    messages: list[Message] = []
+    await collect(JSONStreamResponse(source), messages)
+    assert json.loads(body(messages)) == [
+        {
+            "date": "2024-01-02",
+            "time": "03:04:05",
+            "timestamp": "2024-01-02T03:04:05.678000",
+            "decimal": "12345678901234567.89",
+            "uuid": "5b0c1f6e-0f0e-4b0e-9d5b-0a1b2c3d4e5f",
+            "dates": ["2024-01-02", None],
+        }
+    ]
+
+
+async def test_default_encoding_rejects_types_without_an_obvious_json_form() -> None:
+    messages: list[Message] = []
+    source = duckdb_rows(":memory:", "SELECT 'x'::BLOB AS value")
+    with pytest.raises(TypeError, match="bytes"):
+        await collect(JSONStreamResponse(source), messages)
+    assert messages == []
+
+
 @pytest.mark.parametrize("count", [0, 17])
 async def test_duckdb_batches_and_binds_parameters(count: int) -> None:
     source = duckdb_rows(
