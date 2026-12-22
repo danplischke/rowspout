@@ -41,7 +41,7 @@ async def _shield_exit(context: AbstractAsyncContextManager[T]) -> AsyncGenerato
 async def postgres_rows(
     connection: AbstractAsyncContextManager[AsyncConnection[Any]],
     query: Query,
-    params: Params | None = None,
+    params: "Params | None" = None,  # A plain string at runtime in psycopg 3.2.0.
     *,
     batch_size: int = 256,
 ) -> AsyncGenerator[AsyncIterator[Row]]:
